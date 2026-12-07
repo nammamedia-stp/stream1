@@ -96,7 +96,7 @@
       "title": "Primary Production Stream",
       "broadcaster": "StreamPulse",
       "streamKey": "live_b716n131pipxgbbg",
-      "status": "live",
+      "status": "offline",
       "rtmpUrl": "rtmp://localhost/live",
       "resolution": "1080p",
       "bitrate": 6000,
@@ -259,82 +259,34 @@
   "deviceSchedules": [],
   "auditLogs": [
     {
-      "id": "audit_1786865109452_i0gh0r",
-      "timestamp": "2026-08-16T07:25:09.452Z",
-      "username": "admin",
-      "user_role": "admin",
-      "action": "Login",
-      "module": "Authentication",
-      "ip_address": "127.0.0.1",
-      "user_agent": "node",
-      "result": "success",
-      "details": "User authenticated successfully as admin"
-    },
-    {
-      "id": "audit_1786865102480_v9pzyk",
-      "timestamp": "2026-08-16T07:25:02.480Z",
-      "username": "admin",
-      "user_role": "admin",
-      "action": "Login",
-      "module": "Authentication",
-      "ip_address": "127.0.0.1",
-      "user_agent": "node",
-      "result": "success",
-      "details": "User authenticated successfully as admin"
-    },
-    {
-      "id": "audit_1786865087404_j3hroy",
-      "timestamp": "2026-08-16T07:24:47.404Z",
-      "username": "admin",
-      "user_role": "admin",
-      "action": "Login",
-      "module": "Authentication",
-      "ip_address": "127.0.0.1",
-      "user_agent": "node",
-      "result": "success",
-      "details": "User authenticated successfully as admin"
-    },
-    {
-      "id": "audit_1786865070520_eg8ilc",
-      "timestamp": "2026-08-16T07:24:30.520Z",
-      "username": "admin",
-      "user_role": "admin",
-      "action": "Login",
-      "module": "Authentication",
-      "ip_address": "127.0.0.1",
-      "user_agent": "node",
-      "result": "success",
-      "details": "User authenticated successfully as admin"
-    },
-    {
-      "id": "audit_1786865009381_yqfas4",
-      "timestamp": "2026-08-16T07:23:29.381Z",
-      "username": "admin",
-      "user_role": "admin",
-      "action": "Login",
-      "module": "Authentication",
+      "id": "audit_1796649555868_y4jpiy",
+      "timestamp": "2026-12-07T13:19:15.868Z",
+      "username": "verifycheck",
+      "user_role": "anonymous",
+      "action": "Unauthorized Setup Attempt",
+      "module": "Settings",
       "ip_address": "127.0.0.1",
       "user_agent": "curl/7.88.1",
-      "result": "success",
-      "details": "User authenticated successfully as admin"
+      "result": "failed",
+      "details": "Blocked POST /api/setup/complete because initial setup is already completed."
     },
     {
-      "id": "audit_1786865007038_98k8ot",
-      "timestamp": "2026-08-16T07:23:27.038Z",
-      "username": "admin",
-      "user_role": "admin",
-      "action": "Login",
-      "module": "Authentication",
+      "id": "audit_1796649232845_46yg2y",
+      "timestamp": "2026-12-07T13:13:52.845Z",
+      "username": "hacker",
+      "user_role": "anonymous",
+      "action": "Unauthorized Setup Attempt",
+      "module": "Settings",
       "ip_address": "127.0.0.1",
-      "user_agent": "curl/7.88.1",
-      "result": "success",
-      "details": "User authenticated successfully as admin"
+      "user_agent": "node",
+      "result": "failed",
+      "details": "Blocked POST /api/setup/complete because initial setup is already completed."
     }
   ],
   "appSettings": {
-    "server_settings": "{\"deploymentMode\":\"auto\",\"customDomain\":\"\",\"manualIp\":\"\",\"setupCompleted\":true,\"ssl\":{\"installed\":false,\"status\":\"none\",\"expirationDate\":\"\",\"issuer\":\"\",\"httpsStatus\":\"disabled\"},\"streaming\":{\"rtmpPort\":1935,\"httpPort\":3000,\"httpsPort\":443,\"hlsSegmentDuration\":4,\"playlistLength\":5,\"recordingEnabled\":false,\"ffmpegProfiles\":{\"1080p\":true,\"720p\":true,\"480p\":true,\"360p\":true}},\"lastDetectedPublicIp\":\"34.96.48.66\",\"timezone\":\"Asia/Calcutta\"}",
+    "server_settings": "{\"deploymentMode\":\"auto\",\"customDomain\":\"\",\"manualIp\":\"\",\"setupCompleted\":true,\"ssl\":{\"installed\":false,\"status\":\"none\",\"expirationDate\":\"\",\"issuer\":\"\",\"httpsStatus\":\"disabled\"},\"streaming\":{\"rtmpPort\":1935,\"httpPort\":3000,\"httpsPort\":443,\"hlsSegmentDuration\":4,\"playlistLength\":5,\"recordingEnabled\":false,\"ffmpegProfiles\":{\"1080p\":true,\"720p\":true,\"480p\":true,\"360p\":true}},\"lastDetectedPublicIp\":\"34.34.254.83\",\"timezone\":\"Asia/Calcutta\"}",
     "dashboard_preferences": "{\"activeTab\":\"dashboard\",\"manualIp\":\"\",\"customDomain\":\"\",\"creationIpMode\":\"auto\",\"deploymentMode\":\"auto\"}",
-    "backup_last_run": "2026-08-16T07:12:11.052Z",
-    "backup_next_run": "2026-08-17T07:12:11.048Z"
+    "backup_last_run": "2026-12-07T13:05:54.057Z",
+    "backup_next_run": "2026-12-08T13:05:54.054Z"
   }
 }

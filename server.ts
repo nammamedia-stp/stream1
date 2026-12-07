@@ -2101,23 +2101,113 @@ async function startServer() {
     res.json({ completed: !!serverSettings.setupCompleted });
   });
 
-  app.post('/api/setup/complete', async (req, res) => {
-    const { username, password, sslOption, timezone } = req.body;
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Username and password are required' });
-    }
+  app.post('/api/setup/complete', async (req: any, res) => {
+    const cleanUsername = String(req.body?.username || '').trim();
+    const rawPassword = req.body?.password ? String(req.body.password) : '';
+    const { sslOption, timezone } = req.body || {};
+
     try {
-      // 1. Create administrator account using standard bcrypt
-      const salt = await bcrypt.genSalt(10);
-      const passwordHash = await bcrypt.hash(password, salt);
-      
-      const allUsers = await db.getUsers();
-      const conflictUser = allUsers.find(u => u.username.toLowerCase() === username.toLowerCase());
-      if (conflictUser) {
-        await db.deleteUser(conflictUser.id);
+      // Authoritatively check persisted setup state from DB as well as memory
+      let isSetupCompleted = !!serverSettings.setupCompleted;
+      try {
+        const dbSettingsRaw = await db.getAppSetting('server_settings');
+        if (dbSettingsRaw) {
+          const parsedDbSettings = JSON.parse(dbSettingsRaw);
+          if (parsedDbSettings && parsedDbSettings.setupCompleted) {
+            isSetupCompleted = true;
+            serverSettings = { ...serverSettings, ...parsedDbSettings, setupCompleted: true };
+          }
+        }
+      } catch (_) {}
+
+      if (isSetupCompleted) {
+        await logAudit(req, 'Unauthorized Setup Attempt', 'Settings', 'failed', 'Blocked POST /api/setup/complete because initial setup is already completed.');
+        return res.status(403).json({ error: 'Initial setup has already been completed and is locked.' });
       }
-      
-      await db.createUser(username, passwordHash, 'admin');
+
+      const allUsers = await db.getUsers();
+      const bootstrapAdminUsername = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
+      const bootstrapAdminPassword = process.env.ADMIN_PASSWORD || 'admin123';
+      const existingAdmins = allUsers.filter(u => u.role === 'admin');
+
+      // If any non-bootstrap user exists or an existing admin already rotated away from bootstrap defaults,
+      // require authenticated admin authorization before allowing setup completion.
+      let requiresAdminAuth = allUsers.length > 1;
+      if (!requiresAdminAuth && existingAdmins.length === 1) {
+        const soleAdmin = existingAdmins[0];
+        const isDefaultUsername = soleAdmin.username.toLowerCase() === bootstrapAdminUsername;
+        let matchesBootstrapPass = false;
+        try {
+          matchesBootstrapPass = await bcrypt.compare(bootstrapAdminPassword, soleAdmin.password_hash);
+        } catch (_) {
+          matchesBootstrapPass = false;
+        }
+        if (!isDefaultUsername || !matchesBootstrapPass) {
+          requiresAdminAuth = true;
+        }
+      }
+
+      if (requiresAdminAuth) {
+        const authHeader = req.headers['authorization'];
+        const bearerToken = authHeader && authHeader.split(' ')[1];
+        if (!bearerToken) {
+          await logAudit(req, 'Unauthorized Setup Attempt', 'Settings', 'failed', 'Missing admin authentication token for pre-configured system.');
+          return res.status(401).json({ error: 'Administrator authentication required to complete setup on an existing system.' });
+        }
+        try {
+          const decoded: any = jwt.verify(bearerToken, JWT_SECRET);
+          if (!decoded || decoded.role !== 'admin') {
+            await logAudit(req, 'Unauthorized Setup Attempt', 'Settings', 'failed', 'Non-admin token rejected on /api/setup/complete.');
+            return res.status(403).json({ error: 'Administrator privileges required.' });
+          }
+        } catch (_) {
+          await logAudit(req, 'Unauthorized Setup Attempt', 'Settings', 'failed', 'Invalid or expired token on /api/setup/complete.');
+          return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        }
+      }
+
+      if (!cleanUsername || cleanUsername.length < 3) {
+        return res.status(400).json({ error: 'Username must be at least 3 characters long' });
+      }
+      if (!rawPassword || rawPassword.length < 6) {
+        return res.status(400).json({ error: 'Password must be at least 6 characters long' });
+      }
+
+      // 1. Create or safely update existing administrator account in-place (never delete/orphan streams)
+      const salt = await bcrypt.genSalt(10);
+      const passwordHash = await bcrypt.hash(rawPassword, salt);
+
+      const conflictUser = allUsers.find(u => u.username.toLowerCase() === cleanUsername.toLowerCase());
+      const bootstrapAdmin = existingAdmins.find(u => u.username.toLowerCase() === bootstrapAdminUsername) || existingAdmins[0];
+
+      let targetAdminId: number | null = null;
+      if (conflictUser) {
+        await db.updateUser(conflictUser.id, {
+          username: cleanUsername,
+          password_hash: passwordHash,
+          role: 'admin',
+          status: 'enabled',
+          display_name: conflictUser.display_name || cleanUsername
+        });
+        targetAdminId = Number(conflictUser.id);
+      } else if (bootstrapAdmin && allUsers.length === 1) {
+        await db.updateUser(bootstrapAdmin.id, {
+          username: cleanUsername,
+          password_hash: passwordHash,
+          role: 'admin',
+          status: 'enabled',
+          display_name: cleanUsername
+        });
+        targetAdminId = Number(bootstrapAdmin.id);
+      } else {
+        const created = await db.createUser(cleanUsername, passwordHash, 'admin');
+        targetAdminId = Number(created.id);
+      }
+
+      if (targetAdminId !== null) {
+        forcedPasswordResets.delete(targetAdminId);
+        saveForcedResets();
+      }
 
       // 2. Set default deployment mode to 'auto' and empty domain on clean install
       serverSettings.deploymentMode = 'auto';
@@ -2143,9 +2233,14 @@ async function startServer() {
         };
       }
 
-      // Mark setup as complete
+      // Mark setup as complete and persist synchronously to both disk and database
       serverSettings.setupCompleted = true;
-      saveServerSettings();
+      const dir = path.dirname(SETTINGS_FILE);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(SETTINGS_FILE, JSON.stringify(serverSettings, null, 2), 'utf-8');
+      await db.setAppSetting('server_settings', JSON.stringify(serverSettings));
+
+      await logAudit(req, 'Setup Completed', 'Settings', 'success', `Initial system setup completed for administrator "${cleanUsername}".`, { username: cleanUsername, role: 'admin' });
 
       res.json({ success: true, message: 'Setup wizard completed successfully.' });
     } catch (err: any) {

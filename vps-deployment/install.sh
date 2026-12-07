@@ -419,7 +419,7 @@ if [ "$ACTION_REQ_NEEDED" = true ]; then
             CUSTOM_DB_NAME="$EXT_DB_NAME"
 
             # Remap host port of postgres_db container to prevent local port bind error
-            sed -i 's/"5432:5432"/"5433:5432"/g' "$SCRIPT_DIR/docker-compose.yml"
+            sed -i 's/"127\.0\.0\.1:5432:5432"/"127.0.0.1:5433:5432"/g' "$SCRIPT_DIR/docker-compose.yml"
         elif [[ "$PG_RESOLUTION" == "2" ]]; then
             RESOLVED_PG_STR="Stop PostgreSQL automatically and continue"
             log_info "Attempting to safely stop host PostgreSQL service..."
@@ -434,7 +434,7 @@ if [ "$ACTION_REQ_NEEDED" = true ]; then
         elif [[ "$PG_RESOLUTION" == "3" ]]; then
             RESOLVED_PG_STR="Use another Docker host port"
             log_info "Modifying docker-compose.yml to deploy Docker PostgreSQL on host port 5433..."
-            sed -i 's/"5432:5432"/"5433:5432"/g' "$SCRIPT_DIR/docker-compose.yml"
+            sed -i 's/"127\.0\.0\.1:5432:5432"/"127.0.0.1:5433:5432"/g' "$SCRIPT_DIR/docker-compose.yml"
         else
             log_warning "Installation cancelled safely by the user."
             exit 0
@@ -554,8 +554,8 @@ if [ "$ACTION_REQ_NEEDED" = true ]; then
             fi
             log_success "Successfully released port 3000."
         elif [[ "$PORT3000_RESOLUTION" == "2" ]]; then
-            log_info "Modifying docker-compose.yml to map direct UI to host port 3001..."
-            sed -i 's/"3000:3000"/"3001:3000"/g' "$SCRIPT_DIR/docker-compose.yml"
+            log_info "Modifying docker-compose.yml to map direct UI to host loopback port 3001..."
+            sed -i 's/"127\.0\.0\.1:3000:3000"/"127.0.0.1:3001:3000"/g' "$SCRIPT_DIR/docker-compose.yml"
         else
             log_warning "Installation cancelled safely."
             exit 0
@@ -656,9 +656,8 @@ ufw allow 22/tcp      # SSH
 ufw allow 80/tcp      # HTTP
 ufw allow 443/tcp     # HTTPS Secure
 ufw allow 1935/tcp    # RTMP Live-Stream Ingest
-ufw allow 3000/tcp    # StreamPulse Manager Web UI (if direct access bypass is needed)
 ufw --force enable
-log_success "Firewall active. Allowed ports: 22, 80, 443, 1935, 3000."
+log_success "Firewall active. Allowed ports: 22, 80, 443, 1935 (Port 3000 and 5432 kept closed externally)."
 
 # --- 3. Install Docker Engine & Compose plugin ---
 log_info "Step 3: Installing Docker Engine & Docker Compose..."
@@ -692,6 +691,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Generate secure random secrets
 RANDOM_JWT_SECRET=$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 32)
 RANDOM_DB_PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 24)
+RANDOM_ADMIN_PASS=$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 16)
 
 # Create Root .env if not exists
 if [ ! -f "$ROOT_DIR/.env" ]; then
@@ -711,6 +711,7 @@ if [ ! -f "$ROOT_DIR/.env" ]; then
         DB_NAME_VAR="$CUSTOM_DB_NAME"
     fi
 
+    umask 077
     cat <<EOF > "$ROOT_DIR/.env"
 # StreamPulse Production Environment Variables
 NODE_ENV=production
@@ -726,34 +727,25 @@ DB_USER=${DB_USER_VAR}
 DB_PASSWORD=${DB_PASSWORD_VAR}
 DB_NAME=${DB_NAME_VAR}
 
+# Initial Bootstrap Administrator Configuration (never enable ADMIN_PASSWORD_RESET unless intentionally recovering access)
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=${RANDOM_ADMIN_PASS}
+ADMIN_PASSWORD_RESET=false
+
 # AI Feature Flags
 AI_ENABLED=false
 GEMINI_API_KEY=
 EOF
-    log_success ".env file generated successfully with secure credentials."
+    chmod 600 "$ROOT_DIR/.env"
+    log_success ".env file generated successfully with secure permissions (0600)."
 else
+    chmod 600 "$ROOT_DIR/.env" || true
     log_warning ".env file already exists. Skipping recreation to preserve existing secrets."
 fi
 
-# Synchronize docker-compose.yml environment variables with .env
-DB_HOST_FROM_ENV=$(grep -E "^DB_HOST=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "postgres_db")
-DB_PORT_FROM_ENV=$(grep -E "^DB_PORT=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "5432")
-DB_USER_FROM_ENV=$(grep -E "^DB_USER=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "streampulse_admin")
-DB_PASS_FROM_ENV=$(grep -E "^DB_PASSWORD=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "${RANDOM_DB_PASS}")
-DB_NAME_FROM_ENV=$(grep -E "^DB_NAME=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "streampulse")
-JWT_SECRET_FROM_ENV=$(grep -E "^JWT_SECRET=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "${RANDOM_JWT_SECRET}")
-
-# Update compose env dynamically to maintain absolute environment parity
-log_info "Synchronizing service configurations into docker-compose.yml..."
-sed -i "s/DB_HOST=.*$/DB_HOST=${DB_HOST_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
-sed -i "s/DB_PORT=.*$/DB_PORT=${DB_PORT_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
-sed -i "s/DB_USER=.*$/DB_USER=${DB_USER_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
-sed -i "s/POSTGRES_USER=.*$/POSTGRES_USER=${DB_USER_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
-sed -i "s/DB_PASSWORD=.*$/DB_PASSWORD=${DB_PASS_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
-sed -i "s/POSTGRES_PASSWORD=.*$/POSTGRES_PASSWORD=${DB_PASS_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
-sed -i "s/DB_NAME=.*$/DB_NAME=${DB_NAME_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
-sed -i "s/POSTGRES_DB=.*$/POSTGRES_DB=${DB_NAME_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
-sed -i "s/JWT_SECRET=.*$/JWT_SECRET=${JWT_SECRET_FROM_ENV}/g" "$SCRIPT_DIR/docker-compose.yml"
+# Link root .env into vps-deployment/.env so Docker Compose variable interpolation resolves automatically without writing secrets into docker-compose.yml
+ln -sf ../.env "$SCRIPT_DIR/.env"
+log_info "Linked $ROOT_DIR/.env for Docker Compose variable interpolation (no plaintext secrets written to docker-compose.yml)."
 
 # --- 5. SSL & Domain Configuration ---
 log_info "Step 5: Configuring Deployment Mode..."
@@ -805,8 +797,8 @@ rtmp {
     server {
         listen 1935 so_keepalive=on; # Standard RTMP port with OS TCP keepalive
         chunk_size 4096;
-        ping 3s;
-        ping_timeout 3s;
+        ping 15s;
+        ping_timeout 10s;
 
         # Primary Live Stream Ingest Application
         # OBS publishes to rtmp://server/ingest/<stream_key>
@@ -815,16 +807,20 @@ rtmp {
             record off;
 
             # Fast reconnect & cleanup optimization for dropped sockets
-            drop_idle_publisher 3s;
+            drop_idle_publisher 30s;
             idle_streams off;
             exec_kill_signal term;
 
+            # HTTP callbacks for StreamPulse server state tracking
+            on_publish http://127.0.0.1:3000/api/rtmp/publish;
+            on_publish_done http://127.0.0.1:3000/api/rtmp/publish_done;
+
             # Forward the incoming stream to the 'live' application for RTMP playback
-            push rtmp://localhost/live;
+            push rtmp://127.0.0.1/live;
 
             # Hand over incoming RTMP stream to FFmpeg for dynamic Multi-Bitrate HLS Transcoding
             # This triggers the custom transcode script to generate 1080p, 720p, 480p, and 360p HLS playlists
-            exec_push /usr/local/bin/transcode.sh \$name;
+            exec_publish /usr/local/bin/transcode.sh \$name;
         }
 
         # Standalone Live application for playback/distribution (No transcoding hooks, no circular locks)
@@ -931,7 +927,7 @@ http {
 
         # Playback HLS (Adaptive Bitrate Streaming Playlists & TS fragments)
         location /hls/ {
-            alias /var/www/hls/;
+            root /var/www;
             
             # CORS headers to support multi-origin players (HLS.js, Video.js, Mobile browsers)
             add_header Access-Control-Allow-Origin * always;
@@ -956,6 +952,7 @@ http {
 
             # Playlists: NEVER cache, disable ETags and If-Modified-Since to prevent HTTP 304 delay
             location ~ \.m3u8$ {
+                root /var/www;
                 add_header Cache-Control "no-cache, no-store, must-revalidate, max-age=0, s-maxage=0" always;
                 add_header Pragma "no-cache" always;
                 add_header Expires "0" always;
@@ -967,13 +964,18 @@ http {
                 if_modified_since off;
             }
 
-            # TS Segments: Cache aggressively (immutable media chunks)
+            # TS Segments: Disable caching so reused file names across stream sessions don't serve stale chunks
             location ~ \.(ts|m4s)$ {
-                add_header Cache-Control "public, max-age=31536000, immutable" always;
+                root /var/www;
+                add_header Cache-Control "no-cache, no-store, must-revalidate, max-age=0, s-maxage=0" always;
+                add_header Pragma "no-cache" always;
+                add_header Expires "0" always;
                 add_header Access-Control-Allow-Origin * always;
                 add_header Access-Control-Expose-Headers Content-Length,Content-Range always;
                 add_header Access-Control-Allow-Methods 'GET, HEAD, OPTIONS' always;
                 add_header Access-Control-Allow-Headers 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range' always;
+                etag off;
+                if_modified_since off;
             }
         }
     }
@@ -1001,8 +1003,8 @@ rtmp {
     server {
         listen 1935 so_keepalive=on; # Standard RTMP port with OS TCP keepalive
         chunk_size 4096;
-        ping 3s;
-        ping_timeout 3s;
+        ping 15s;
+        ping_timeout 10s;
 
         # Primary Live Stream Ingest Application
         # OBS publishes to rtmp://server/ingest/<stream_key>
@@ -1011,16 +1013,20 @@ rtmp {
             record off;
 
             # Fast reconnect & cleanup optimization for dropped sockets
-            drop_idle_publisher 3s;
+            drop_idle_publisher 30s;
             idle_streams off;
             exec_kill_signal term;
 
+            # HTTP callbacks for StreamPulse server state tracking
+            on_publish http://127.0.0.1:3000/api/rtmp/publish;
+            on_publish_done http://127.0.0.1:3000/api/rtmp/publish_done;
+
             # Forward the incoming stream to the 'live' application for RTMP playback
-            push rtmp://localhost/live;
+            push rtmp://127.0.0.1/live;
 
             # Hand over incoming RTMP stream to FFmpeg for dynamic Multi-Bitrate HLS Transcoding
             # This triggers the custom transcode script to generate 1080p, 720p, 480p, and 360p HLS playlists
-            exec_push /usr/local/bin/transcode.sh \$name;
+            exec_publish /usr/local/bin/transcode.sh \$name;
         }
 
         # Standalone Live application for playback/distribution (No transcoding hooks, no circular locks)
@@ -1100,7 +1106,7 @@ http {
 
         # Playback HLS (Adaptive Bitrate Streaming Playlists & TS fragments)
         location /hls/ {
-            alias /var/www/hls/;
+            root /var/www;
             
             # CORS headers to support multi-origin players (HLS.js, Video.js, Mobile browsers)
             add_header Access-Control-Allow-Origin * always;
@@ -1125,6 +1131,7 @@ http {
 
             # Playlists: NEVER cache, disable ETags and If-Modified-Since to prevent HTTP 304 delay
             location ~ \.m3u8$ {
+                root /var/www;
                 add_header Cache-Control "no-cache, no-store, must-revalidate, max-age=0, s-maxage=0" always;
                 add_header Pragma "no-cache" always;
                 add_header Expires "0" always;
@@ -1136,13 +1143,18 @@ http {
                 if_modified_since off;
             }
 
-            # TS Segments: Cache aggressively (immutable media chunks)
+            # TS Segments: Disable caching so reused file names across stream sessions don't serve stale chunks
             location ~ \.(ts|m4s)$ {
-                add_header Cache-Control "public, max-age=31536000, immutable" always;
+                root /var/www;
+                add_header Cache-Control "no-cache, no-store, must-revalidate, max-age=0, s-maxage=0" always;
+                add_header Pragma "no-cache" always;
+                add_header Expires "0" always;
                 add_header Access-Control-Allow-Origin * always;
                 add_header Access-Control-Expose-Headers Content-Length,Content-Range always;
                 add_header Access-Control-Allow-Methods 'GET, HEAD, OPTIONS' always;
                 add_header Access-Control-Allow-Headers 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range' always;
+                etag off;
+                if_modified_since off;
             }
         }
     }
@@ -1282,31 +1294,31 @@ log_info "Step 6: Bootstrapping StreamPulse application services via Docker Comp
 cd "$SCRIPT_DIR"
 
 # Ensure local directories for volume mappings
-mkdir -p "$ROOT_DIR/data"
+mkdir -p "$ROOT_DIR/data" "$ROOT_DIR/backups"
 
 if [ "$SKIP_BUILD" = true ]; then
     if [ "$REUSE_MODE" = true ]; then
         log_info "Skipping build/recreate stage because 'Reuse' mode was selected."
         log_info "Starting existing containers..."
-        docker compose up -d --no-recreate
+        docker compose --env-file "$ROOT_DIR/.env" up -d --no-recreate
     else
         log_info "Skipping build stage because 'Restart' mode was selected."
         log_info "Starting existing containers (no rebuild)..."
-        docker compose up -d
+        docker compose --env-file "$ROOT_DIR/.env" up -d
     fi
 else
     # Pull and Build
     log_info "Building StreamPulse Manager and Database Containers..."
-    docker compose build --pull
+    docker compose --env-file "$ROOT_DIR/.env" build --pull
     
     log_info "Launching all containers in daemonized (detached) mode..."
-    docker compose up -d
+    docker compose --env-file "$ROOT_DIR/.env" up -d
 fi
 
 # Verify Container Statuses
 log_info "Step 7: Validating container health states..."
 sleep 5
-docker compose ps
+docker compose --env-file "$ROOT_DIR/.env" ps
 
 # --- Generate final Environment Validation Report ---
 log_success "======================================================================="
@@ -1372,12 +1384,12 @@ log_info "Access your dashboard via:"
 if [[ "$DEPLOY_MODE" == "1" ]]; then
     log_info "Dashboard URL:  https://$DOMAIN_NAME"
     log_info "API Base URL:   https://$DOMAIN_NAME/api"
-    log_info "Playback URL:   https://$DOMAIN_NAME/hls/{stream_key}/index.m3u8"
-    log_info "Stream Ingest RTMP URL: rtmp://$DOMAIN_NAME/live"
+    log_info "Playback URL:   https://$DOMAIN_NAME/hls/{stream_key}/master.m3u8"
+    log_info "Stream Ingest RTMP URL: rtmp://$DOMAIN_NAME:1935/ingest"
 else
     log_info "Dashboard URL:  http://$TARGET_ENDPOINT"
     log_info "API Base URL:   http://$TARGET_ENDPOINT/api"
-    log_info "Playback URL:   http://$TARGET_ENDPOINT/hls/{stream_key}/index.m3u8"
-    log_info "Stream Ingest RTMP URL: rtmp://$TARGET_ENDPOINT/live"
+    log_info "Playback URL:   http://$TARGET_ENDPOINT/hls/{stream_key}/master.m3u8"
+    log_info "Stream Ingest RTMP URL: rtmp://$TARGET_ENDPOINT:1935/ingest"
 fi
 log_info "======================================================================="

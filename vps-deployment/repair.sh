@@ -110,18 +110,18 @@ fi
 log_info "Step 5: Verifying StreamPulse Docker Containers status..."
 cd "$SCRIPT_DIR"
 
-if ! docker compose ps &>/dev/null; then
+if ! docker compose --env-file "$ROOT_DIR/.env" ps &>/dev/null; then
     log_error "Docker-compose configurations are broken or misaligned."
     exit 1
 fi
 
 log_info "Attempting safe restart of the application services..."
-if docker compose restart; then
+if docker compose --env-file "$ROOT_DIR/.env" restart; then
     log_success "All container services restarted."
 else
     log_warning "Direct restart failed. Recreating containers from scratch..."
-    docker compose down || true
-    if docker compose up -d; then
+    docker compose --env-file "$ROOT_DIR/.env" down || true
+    if docker compose --env-file "$ROOT_DIR/.env" up -d; then
         log_success "Recreated and launched containers successfully."
     else
         log_error "Failed to boot containers. Review logs using 'docker compose logs'."
@@ -131,24 +131,32 @@ fi
 
 # --- 6. PostgreSQL Diagnostic & Migrations ---
 log_info "Step 6: Performing database connectivity diagnostics..."
-STORAGE_MODE=$(grep -E "^STORAGE_MODE=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "postgres")
+STORAGE_MODE=$(grep -E "^STORAGE_MODE=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "postgres")
+DB_USER=$(grep -E "^DB_USER=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "streampulse_admin")
+DB_NAME=$(grep -E "^DB_NAME=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "streampulse")
+DB_USER="${DB_USER:-streampulse_admin}"
+DB_NAME="${DB_NAME:-streampulse}"
 
 if [ "$STORAGE_MODE" = "postgres" ]; then
     log_info "Verifying PostgreSQL container database engine..."
-    # Wait for PostgreSQL to start up
     sleep 3
-    if docker ps --format '{{.Names}}' | grep -q "postgres_db"; then
-        log_info "PostgreSQL container is active. Checking SQL interface..."
-        if docker exec postgres_db pg_isready -U streampulse_admin -d streampulse &>/dev/null; then
+    DB_CONTAINER=""
+    if docker ps --format '{{.Names}}' | grep -qx "streampulse_db"; then
+        DB_CONTAINER="streampulse_db"
+    elif docker ps --format '{{.Names}}' | grep -qx "postgres_db"; then
+        DB_CONTAINER="postgres_db"
+    fi
+    if [ -n "$DB_CONTAINER" ]; then
+        log_info "PostgreSQL container '$DB_CONTAINER' is active. Checking SQL interface..."
+        if docker exec "$DB_CONTAINER" pg_isready -U "$DB_USER" -d "$DB_NAME" &>/dev/null; then
             log_success "PostgreSQL server is ready to accept connections."
             
-            # Check schema status - if schema tables don't exist, we can re-inject
             log_info "Checking database table existence..."
-            TABLE_COUNT=$(docker exec postgres_db psql -U streampulse_admin -d streampulse -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';" || echo "0")
+            TABLE_COUNT=$(docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -t -A -c "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public';" || echo "0")
             log_info "Found $TABLE_COUNT active tables in database public schema."
             if [ "$TABLE_COUNT" -eq "0" ]; then
                 log_warning "No tables found. Injecting default database schema (schema.sql)..."
-                if docker exec -i postgres_db psql -U streampulse_admin -d streampulse < "$SCRIPT_DIR/schema.sql"; then
+                if docker exec -i "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" < "$SCRIPT_DIR/schema.sql"; then
                     log_success "Database schema successfully initialized."
                 else
                     log_error "Failed to seed schema.sql into PostgreSQL."
@@ -158,7 +166,7 @@ if [ "$STORAGE_MODE" = "postgres" ]; then
             log_error "PostgreSQL ping check failed. Check container database configuration."
         fi
     else
-        log_error "PostgreSQL container ('postgres_db') is not running. Check database configuration."
+        log_error "PostgreSQL container ('streampulse_db') is not running. Check database configuration."
     fi
 else
     log_info "Active storage mode is JSON. Database is file-system based. Checking json file structure..."

@@ -45,12 +45,17 @@ if [ ! -f "$ROOT_DIR/.env" ]; then
     exit 1
 fi
 
-# Load variables
-STORAGE_MODE=$(grep -E "^STORAGE_MODE=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "postgres")
+# Load variables safely without executing .env
+STORAGE_MODE=$(grep -E "^STORAGE_MODE=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "postgres")
+DB_USER=$(grep -E "^DB_USER=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "streampulse_admin")
+DB_NAME=$(grep -E "^DB_NAME=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "streampulse")
+DB_USER="${DB_USER:-streampulse_admin}"
+DB_NAME="${DB_NAME:-streampulse}"
 
 # 1. Copy Configuration
 log_info "Backing up configurations and environment specifications..."
 cp "$ROOT_DIR/.env" "$TEMP_BACKUP_PATH/.env"
+chmod 600 "$TEMP_BACKUP_PATH/.env"
 if [ -d "$SCRIPT_DIR" ]; then
     mkdir -p "$TEMP_BACKUP_PATH/vps-deployment"
     cp "$SCRIPT_DIR"/*.conf "$TEMP_BACKUP_PATH/vps-deployment/" 2>/dev/null || true
@@ -60,9 +65,16 @@ fi
 # 2. Backup Database/Data
 log_info "Backing up application database (Mode: $STORAGE_MODE)..."
 if [ "$STORAGE_MODE" = "postgres" ]; then
-    if docker ps --format '{{.Names}}' | grep -q "postgres_db"; then
-        log_info "PostgreSQL container is active. Dumping database content..."
-        if docker exec postgres_db pg_dump -U streampulse_admin streampulse > "$TEMP_BACKUP_PATH/db_dump.sql" 2>/dev/null; then
+    DB_CONTAINER=""
+    if docker ps --format '{{.Names}}' | grep -qx "streampulse_db"; then
+        DB_CONTAINER="streampulse_db"
+    elif docker ps --format '{{.Names}}' | grep -qx "postgres_db"; then
+        DB_CONTAINER="postgres_db"
+    fi
+
+    if [ -n "$DB_CONTAINER" ]; then
+        log_info "PostgreSQL container '$DB_CONTAINER' is active. Dumping database content..."
+        if docker exec "$DB_CONTAINER" pg_dump -U "$DB_USER" "$DB_NAME" > "$TEMP_BACKUP_PATH/db_dump.sql"; then
             log_success "Database successfully dumped."
         else
             log_error "PostgreSQL pg_dump failed! Backup will be incomplete."
@@ -70,8 +82,7 @@ if [ "$STORAGE_MODE" = "postgres" ]; then
             exit 1
         fi
     else
-        log_warning "PostgreSQL container 'postgres_db' is not running. Checking if offline file storage can be backed up..."
-        # Backup the actual volume if possible (safely)
+        log_warning "PostgreSQL container ('streampulse_db') is not running. Checking if offline file storage can be backed up..."
         if [ -d "$ROOT_DIR/data" ]; then
             log_info "Copying offline volume directory..."
             cp -r "$ROOT_DIR/data" "$TEMP_BACKUP_PATH/data"

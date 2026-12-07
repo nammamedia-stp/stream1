@@ -33,33 +33,42 @@ log_info "======================================================================
 log_info "  Starting StreamPulse VPS Uninstaller"
 log_info "======================================================================="
 
+FORCE_UNINSTALL=false
+CONFIRMED_FLAG=false
+for arg in "$@"; do
+    case "$arg" in
+        --yes|-y) FORCE_UNINSTALL=true ;;
+        --confirm-uninstall) CONFIRMED_FLAG=true ;;
+    esac
+done
+
 # --- Prompt User for Confirmation ---
 log_warning "CRITICAL WARNING: This script will permanently remove ALL StreamPulse components,"
 log_warning "including active configurations, database files, HLS stream data, and logs!"
-echo -e -n "${RED}[PROMPT] Are you absolutely sure you want to proceed? (yes/NO): ${NC}"
-if [[ -t 0 ]]; then
+
+if [ "$FORCE_UNINSTALL" = true ] && [ "$CONFIRMED_FLAG" = true ]; then
+    log_warning "Explicit non-interactive confirmation flags detected (--yes --confirm-uninstall). Proceeding..."
+else
+    if [[ ! -t 0 ]]; then
+        log_error "Non-interactive uninstall blocked for safety. Pass both '--yes --confirm-uninstall' flags to confirm permanent removal."
+        exit 1
+    fi
+
+    echo -e -n "${RED}[PROMPT] Are you absolutely sure you want to proceed? (yes/NO): ${NC}"
     read -r CONFIRM
-else
-    CONFIRM="yes" # Fallback in non-interactive environment
-fi
+    if [[ "$CONFIRM" != "yes" ]]; then
+        log_info "Uninstall process aborted."
+        exit 0
+    fi
 
-if [[ "$CONFIRM" != "yes" ]]; then
-    log_info "Uninstall process aborted."
-    exit 0
-fi
-
-# Double confirmation
-log_warning "This action is completely IRREVERSIBLE!"
-echo -e -n "${RED}[PROMPT] Type 'UNINSTALL' to confirm permanent removal: ${NC}"
-if [[ -t 0 ]]; then
+    # Double confirmation
+    log_warning "This action is completely IRREVERSIBLE!"
+    echo -e -n "${RED}[PROMPT] Type 'UNINSTALL' to confirm permanent removal: ${NC}"
     read -r CONFIRM_TEXT
-else
-    CONFIRM_TEXT="UNINSTALL"
-fi
-
-if [[ "$CONFIRM_TEXT" != "UNINSTALL" ]]; then
-    log_info "Uninstall process aborted."
-    exit 0
+    if [[ "$CONFIRM_TEXT" != "UNINSTALL" ]]; then
+        log_info "Uninstall process aborted."
+        exit 0
+    fi
 fi
 
 # --- 1. Down and Remove Docker Container Resources ---
@@ -88,11 +97,14 @@ remove_dir "$ROOT_DIR/data"
 remove_dir "$ROOT_DIR/hls"
 remove_dir "$ROOT_DIR/backups"
 
-# Remove local .env
+# Remove local .env and Compose symlink
 if [ -f "$ROOT_DIR/.env" ]; then
     log_info "Removing configuration file: .env..."
     rm -f "$ROOT_DIR/.env"
     log_success "Removed .env"
+fi
+if [ -L "$SCRIPT_DIR/.env" ] || [ -f "$SCRIPT_DIR/.env" ]; then
+    rm -f "$SCRIPT_DIR/.env"
 fi
 
 # --- 3. Optional UFW firewall cleanup ---

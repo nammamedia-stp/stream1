@@ -56,11 +56,12 @@ log_info "======================================================================
 # --- Prompt User for Confirmation ---
 if [ "$FORCE_YES" = false ]; then
     log_warning "WARNING: Restoring will completely overwrite existing data, configurations, and databases!"
-    echo -e -n "${RED}[PROMPT] Are you absolutely sure you want to proceed? (y/N): ${NC}"
     if [[ -t 0 ]]; then
+        echo -e -n "${RED}[PROMPT] Are you absolutely sure you want to proceed? (y/N): ${NC}"
         read -r CONFIRM
     else
-        CONFIRM="y" # Fallback in non-interactive shell
+        log_error "Non-interactive restore requires explicit confirmation flag: $0 <backup.tar.gz> --yes"
+        exit 1
     fi
     if [[ "$CONFIRM" != "y" && "$CONFIRM" != "Y" ]]; then
         log_info "Restore cancelled by user."
@@ -94,11 +95,17 @@ log_success "Backup archive verified."
 # --- 2. Stop Containers to Avoid File Locks ---
 log_info "Step 2: Stopping active application containers..."
 cd "$SCRIPT_DIR"
-docker compose down || log_warning "Failed to run docker compose down. Continuing..."
+if [ -f "$ROOT_DIR/.env" ]; then
+    docker compose --env-file "$ROOT_DIR/.env" down || log_warning "Failed to run docker compose down. Continuing..."
+else
+    docker compose down || log_warning "Failed to run docker compose down. Continuing..."
+fi
 
 # --- 3. Restore Environment & Files ---
 log_info "Step 3: Restoring configuration files..."
 cp "$CONTENT_DIR/.env" "$ROOT_DIR/.env"
+chmod 600 "$ROOT_DIR/.env"
+ln -sf ../.env "$SCRIPT_DIR/.env"
 
 if [ -d "$CONTENT_DIR/vps-deployment" ]; then
     log_info "Restoring deployment config parameters..."
@@ -106,28 +113,42 @@ if [ -d "$CONTENT_DIR/vps-deployment" ]; then
     cp "$CONTENT_DIR/vps-deployment"/docker-compose.yml "$SCRIPT_DIR/" 2>/dev/null || true
 fi
 
-# Load variables from restored env
-STORAGE_MODE=$(grep -E "^STORAGE_MODE=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "postgres")
+# Load variables from restored env safely
+STORAGE_MODE=$(grep -E "^STORAGE_MODE=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "postgres")
+DB_USER=$(grep -E "^DB_USER=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "streampulse_admin")
+DB_NAME=$(grep -E "^DB_NAME=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "streampulse")
+DB_USER="${DB_USER:-streampulse_admin}"
+DB_NAME="${DB_NAME:-streampulse}"
 
 # --- 4. Restore Database Content ---
 log_info "Step 4: Restoring application database (Mode: $STORAGE_MODE)..."
 if [ "$STORAGE_MODE" = "postgres" ]; then
     log_info "Starting PostgreSQL database container..."
-    docker compose up -d postgres_db
+    docker compose --env-file "$ROOT_DIR/.env" up -d postgres_db
     
-    # Wait for PostgreSQL container to be fully active and ready
+    # Wait for PostgreSQL container to be ready
     log_info "Waiting for PostgreSQL database container to be active..."
-    sleep 5
+    DB_CONTAINER="streampulse_db"
+    if ! docker ps --format '{{.Names}}' | grep -qx "streampulse_db" && docker ps --format '{{.Names}}' | grep -qx "postgres_db"; then
+        DB_CONTAINER="postgres_db"
+    fi
+    for _ in $(seq 1 15); do
+        if docker exec "$DB_CONTAINER" pg_isready -U "$DB_USER" -d "$DB_NAME" &>/dev/null; then
+            break
+        fi
+        sleep 2
+    done
     
     if [ -f "$CONTENT_DIR/db_dump.sql" ]; then
         log_info "Importing PostgreSQL database schema and data..."
-        # First drop and recreate public schema to clean any current tables
-        docker exec postgres_db psql -U streampulse_admin -d streampulse -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" >/dev/null
+        docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" >/dev/null
         
-        if docker exec -i postgres_db psql -U streampulse_admin -d streampulse < "$CONTENT_DIR/db_dump.sql" >/dev/null; then
+        if docker exec -i "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" < "$CONTENT_DIR/db_dump.sql" >/dev/null; then
             log_success "PostgreSQL database successfully restored."
         else
             log_error "PostgreSQL restore failed during sql import!"
+            rm -rf "$TEMP_EXTRACT_DIR"
+            exit 1
         fi
     else
         log_warning "No SQL dump file (db_dump.sql) found in backup. Looking for physical volume backup..."
@@ -151,7 +172,7 @@ fi
 # --- 5. Boot Complete Application Services ---
 log_info "Step 5: Restarting and rebuilding all containers..."
 cd "$SCRIPT_DIR"
-docker compose up -d --build
+docker compose --env-file "$ROOT_DIR/.env" up -d --build
 
 # Clean temporary restore folder
 rm -rf "$TEMP_EXTRACT_DIR"

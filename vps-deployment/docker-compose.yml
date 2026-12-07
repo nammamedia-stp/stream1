@@ -1,7 +1,5 @@
 # StreamPulse Docker Compose Production Deployment Configuration
 
-version: '3.8'
-
 services:
   # StreamPulse Core: Node.js Express server + React SPA front-end + Nginx RTMP/FFmpeg Transcoder
   streampulse:
@@ -9,23 +7,23 @@ services:
       context: ..
       dockerfile: vps-deployment/Dockerfile
     container_name: streampulse_manager
+    env_file:
+      - path: ../.env
+        required: false
     ports:
-      - "1935:1935" # RTMP ingest port
-      - "80:80"     # HTTP reverse proxy
-      - "443:443"   # HTTPS SSL reverse proxy
-      - "3000:3000" # Direct Node manager interface
+      - "1935:1935"           # RTMP ingest port
+      - "80:80"               # HTTP reverse proxy
+      - "443:443"             # HTTPS SSL reverse proxy
+      - "127.0.0.1:3000:3000" # Loopback-only direct Node manager interface (proxied via Nginx)
     environment:
-      - NODE_ENV=production
-      - JWT_SECRET=change_this_to_a_secure_random_key_in_production_129841824
-      - DB_HOST=postgres_db
-      - DB_PORT=5432
-      - DB_USER=streampulse_admin
-      - DB_PASSWORD=streampulse_secure_db_pass_19824
-      - DB_NAME=streampulse
+      - NODE_ENV=${NODE_ENV:-production}
+      - STORAGE_MODE=${STORAGE_MODE:-postgres}
     volumes:
       - hls_storage:/var/www/hls
       - certbot_conf:/etc/letsencrypt
       - certbot_www:/var/www/certbot
+      - ../data:/app/data
+      - ../backups:/app/backups
     depends_on:
       postgres_db:
         condition: service_healthy
@@ -35,17 +33,20 @@ services:
   postgres_db:
     image: postgres:16-alpine
     container_name: streampulse_db
+    env_file:
+      - path: ../.env
+        required: false
     environment:
-      - POSTGRES_DB=streampulse
-      - POSTGRES_USER=streampulse_admin
-      - POSTGRES_PASSWORD=streampulse_secure_db_pass_19824
+      - POSTGRES_DB=${DB_NAME:-streampulse}
+      - POSTGRES_USER=${DB_USER:-streampulse_admin}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-streampulse_secure_db_pass_19824}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     restart: always
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U streampulse_admin -d streampulse"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-streampulse_admin} -d $${POSTGRES_DB:-streampulse}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -61,6 +62,7 @@ services:
     entrypoint: "/bin/sh -c 'trap \"exit 0\" 15; while true; do certbot renew; sleep 12h; done'"
     depends_on:
       - streampulse
+    restart: always
 
 volumes:
   postgres_data:

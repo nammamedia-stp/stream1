@@ -39,7 +39,11 @@ fi
 # Load variables from current .env
 # Avoid executing the .env directly to prevent arbitrary code execution
 log_info "Loading current database and system configuration..."
-STORAGE_MODE=$(grep -E "^STORAGE_MODE=" "$ROOT_DIR/.env" | cut -d'=' -f2- || echo "postgres")
+STORAGE_MODE=$(grep -E "^STORAGE_MODE=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "postgres")
+DB_USER=$(grep -E "^DB_USER=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "streampulse_admin")
+DB_NAME=$(grep -E "^DB_NAME=" "$ROOT_DIR/.env" | cut -d'=' -f2- | tr -d '"\r' || echo "streampulse")
+DB_USER="${DB_USER:-streampulse_admin}"
+DB_NAME="${DB_NAME:-streampulse}"
 log_info "Active Storage Mode: $STORAGE_MODE"
 
 # Create a local backup of the DB or data folder before updating
@@ -55,14 +59,20 @@ fi
 # If using postgres, try to do a quick pg_dump if the container is running
 if [ "$STORAGE_MODE" = "postgres" ]; then
     log_info "Backing up PostgreSQL database..."
-    if docker ps --format '{{.Names}}' | grep -q "postgres_db"; then
-        if docker exec postgres_db pg_dump -U streampulse_admin streampulse > "$BACKUP_DIR/db_backup.sql" 2>/dev/null; then
+    DB_CONTAINER=""
+    if docker ps --format '{{.Names}}' | grep -qx "streampulse_db"; then
+        DB_CONTAINER="streampulse_db"
+    elif docker ps --format '{{.Names}}' | grep -qx "postgres_db"; then
+        DB_CONTAINER="postgres_db"
+    fi
+    if [ -n "$DB_CONTAINER" ]; then
+        if docker exec "$DB_CONTAINER" pg_dump -U "$DB_USER" "$DB_NAME" > "$BACKUP_DIR/db_backup.sql" 2>/dev/null; then
             log_success "Database successfully backed up to $BACKUP_DIR/db_backup.sql"
         else
             log_warning "Unable to perform database dump. PostgreSQL might be in a different state."
         fi
     else
-        log_warning "PostgreSQL container is not currently running. Skipping SQL-dump backup."
+        log_warning "PostgreSQL container ('streampulse_db') is not currently running. Skipping SQL-dump backup."
     fi
 fi
 
@@ -99,18 +109,18 @@ log_info "Step 4: Pulling new container images and rebuilding services..."
 cd "$SCRIPT_DIR"
 
 # Capture active container IDs to track changes
-PREV_CONTAINERS=$(docker compose ps -q)
+PREV_CONTAINERS=$(docker compose --env-file "$ROOT_DIR/.env" ps -q)
 
 log_info "Pulling base Docker images..."
-docker compose pull || log_warning "Failed to pull base images. Continuing with local cache..."
+docker compose --env-file "$ROOT_DIR/.env" pull || log_warning "Failed to pull base images. Continuing with local cache..."
 
 log_info "Rebuilding and recreating container services..."
-if docker compose up -d --build; then
+if docker compose --env-file "$ROOT_DIR/.env" up -d --build; then
     log_success "Containers rebuilt and restarted successfully."
 else
     log_error "Rebuilding containers failed. Initiating automatic rollback..."
     cd "$SCRIPT_DIR"
-    docker compose down
+    docker compose --env-file "$ROOT_DIR/.env" down
     if [ -d "$ROOT_DIR/.git" ] && [ -n "${PREVIOUS_COMMIT:-}" ]; then
         log_info "Reverting codebase to commit $PREVIOUS_COMMIT..."
         cd "$ROOT_DIR"
@@ -118,7 +128,7 @@ else
         git stash pop || true
     fi
     cd "$SCRIPT_DIR"
-    docker compose up -d
+    docker compose --env-file "$ROOT_DIR/.env" up -d
     log_success "Rollback completed. Original services restored."
     exit 1
 fi
@@ -144,7 +154,7 @@ else
     
     # Stop failed services
     cd "$SCRIPT_DIR"
-    docker compose down
+    docker compose --env-file "$ROOT_DIR/.env" down
     
     # Restore DB from file-system backup if exists
     if [ -d "$BACKUP_DIR/data_backup" ] && [ -d "$ROOT_DIR/data" ]; then
@@ -163,7 +173,7 @@ else
     
     # Restart original containers
     cd "$SCRIPT_DIR"
-    docker compose up -d --build
+    docker compose --env-file "$ROOT_DIR/.env" up -d --build
     
     log_success "Rollback successful. System restored to pre-update state."
     exit 1

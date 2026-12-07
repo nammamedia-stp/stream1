@@ -587,7 +587,7 @@ export const db = {
               console.warn(`Corrupted password hash detected for admin user "${targetAdmin.username}". Auto-repairing hash...`);
             }
 
-            if (resetRequested || isCorrupted || currentHash === oldHardcodedHash || (!matchesPassword && targetAdmin.username.toLowerCase() === 'admin' && !process.env.ADMIN_PASSWORD)) {
+            if (resetRequested || isCorrupted || currentHash === oldHardcodedHash) {
               const salt = await bcrypt.genSalt(10);
               const passwordHash = await bcrypt.hash(adminPassword, salt);
               await client.query("UPDATE users SET password_hash = $1 WHERE id = $2", [passwordHash, targetAdmin.id]);
@@ -650,7 +650,7 @@ export const db = {
           console.warn(`Corrupted password hash detected for admin user "${targetAdmin.username}". Auto-repairing hash...`);
         }
 
-        if (resetRequested || isCorrupted || currentHash === oldHardcodedHash || (!matchesPassword && targetAdmin.username.toLowerCase() === 'admin' && !process.env.ADMIN_PASSWORD)) {
+        if (resetRequested || isCorrupted || currentHash === oldHardcodedHash) {
           const salt = bcrypt.genSaltSync(10);
           const passwordHash = bcrypt.hashSync(adminPassword, salt);
           targetAdmin.password_hash = passwordHash;
